@@ -130,9 +130,7 @@ def _zoom_in(p, c) -> Visual:
 
 
 def _zoom_out(p, c) -> Visual:
-    z = float(p.get("strength", 0.5))
-    # Incoming picture starts magnified and settles to normal size while it dissolves in.
-    return Visual("xfade", f"transition=custom:expr='A*P+({_magnified('b', f'1+{z}*P')})*(1-P)'")
+    return Visual("xfade", "transition=circleclose")
 
 
 # ---- window post-processing (applied to the frames around the boundary) -------------------------
