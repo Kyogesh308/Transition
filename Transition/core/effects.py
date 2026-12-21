@@ -126,9 +126,7 @@ def _magnified(prefix: str, scale_expr: str) -> str:
 
 
 def _zoom_in(p, c) -> Visual:
-    z = float(p.get("strength", 0.5))
-    # Outgoing picture pushes in while dissolving into the incoming one.
-    return Visual("xfade", f"transition=custom:expr='({_magnified('a', f'1+{z}*(1-P)')})*P+B*(1-P)'")
+    return Visual("xfade", "transition=zoomin")
 
 
 def _zoom_out(p, c) -> Visual:
