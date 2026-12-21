@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+output/*
+!output/.gitkeep
+*.part
+/dist/
+/build/
+*.spec
+tests/media_v2/
+tests/media/
