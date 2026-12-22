@@ -54,6 +54,9 @@ class Visual:
     kind: str
     xfade: str = ""
     window: Callable[[str, str, RenderCtx, float, str], list[str]] | None = None
+    # Per-clip filters (fragments such as "scale=...,crop=..."), called with (ctx, clip_picture_length, overlap):
+    out_filter: Callable[[RenderCtx, float, float], str] | None = None   # applied to the OUTGOING clip (its last `overlap` s)
+    in_filter: Callable[[RenderCtx, float, float], str] | None = None    # applied to the INCOMING clip (its first `overlap` s)
 
 
 @dataclass(frozen=True)
@@ -90,47 +93,46 @@ def _cut(p, c) -> Visual:
     return Visual("cut")
 
 
-def _yuv709(hexcolor: str) -> tuple[float, float, float]:
-    """#RRGGBB -> limited-range BT.709 Y, Cb, Cr (the format our pipeline uses)."""
-    h = hexcolor.lstrip("#")
-    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
-    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    cb, cr = (b - y) / 1.8556, (r - y) / 1.5748
-    return 16 + 219 * y, 128 + 224 * cb, 128 + 224 * cr
-
-
 def _washout(p, c) -> Visual:
-    y, u, v = _yuv709(p.get("color", "#FFFFFF"))
-    col = f"if(eq(PLANE,0),{y:.2f},if(eq(PLANE,1),{u:.2f},{v:.2f}))"
-    expr = f"st(0,{col});if(gte(P,0.5),A*(2*P-1)+ld(0)*(2-2*P),ld(0)*2*P+B*(1-2*P))"
-    return Visual("xfade", f"transition=custom:expr='{expr}'")
+    """Fade through a solid colour using native fade filters on the dissolve window (fast at any resolution)."""
+    col = p.get("color", "#FFFFFF").lstrip("#")
+
+    def window(mid: str, out: str, ctx: RenderCtx, d: float, uid: str) -> list[str]:
+        h = d / 2
+        return [f"[{mid}]split=2[{uid}a][{uid}b]",
+                f"[{uid}a]trim=end={h:.5f},setpts=PTS-STARTPTS,fade=t=out:st=0:d={h:.5f}:color=0x{col}[{uid}c]",
+                f"[{uid}b]trim=start={h:.5f},setpts=PTS-STARTPTS,fade=t=in:st=0:d={h:.5f}:color=0x{col}[{uid}d]",
+                f"[{uid}c][{uid}d]concat=n=2:v=1:a=0[{out}]"]
+    return Visual("xfade", "transition=fade", window)
 
 
 def _additive(p, c) -> Visual:
-    # Luma adds (relative to black=16) while both pictures are partly visible -> a bright overlap peak.
-    expr = ("if(eq(PLANE,0),min(255,16+(A-16)*min(1,2*P)+(B-16)*min(1,2*(1-P))),A*P+B*(1-P))")
-    return Visual("xfade", f"transition=custom:expr='{expr}'")
+    """Dissolve with a brightness surge at the midpoint (native `eq`, evaluated per frame, not per pixel)."""
+    def window(mid: str, out: str, ctx: RenderCtx, d: float, uid: str) -> list[str]:
+        return [f"[{mid}]eq=brightness='0.30*sin(PI*t/{d:.5f})':eval=frame[{out}]"]
+    return Visual("xfade", "transition=fade", window)
 
 
-def _sample(prefix: str, x: str, y: str) -> str:
-    return f"if(eq(PLANE,0),{prefix}0({x},{y}),if(eq(PLANE,1),{prefix}1({x},{y}),{prefix}2({x},{y})))"
-
-
-def _magnified(prefix: str, scale_expr: str) -> str:
-    """Bilinear-sampled copy of picture A or B magnified about its centre by ``scale_expr``."""
-    s = lambda a, b: _sample(prefix, a, b)
-    return (f"st(0,{scale_expr});st(1,W/2+(X-W/2)/ld(0));st(2,H/2+(Y-H/2)/ld(0));"
-            "st(3,floor(ld(1)));st(4,floor(ld(2)));st(5,ld(1)-ld(3));st(6,ld(2)-ld(4));"
-            f"({s('ld(3)', 'ld(4)')}*(1-ld(5))+{s('ld(3)+1', 'ld(4)')}*ld(5))*(1-ld(6))+"
-            f"({s('ld(3)', 'ld(4)+1')}*(1-ld(5))+{s('ld(3)+1', 'ld(4)+1')}*ld(5))*ld(6)")
+def _zoom_filter(ctx: RenderCtx, expr: str) -> str:
+    """Magnify about the centre by ``expr`` (evaluated per frame, `t` = seconds into the clip), then crop back to size."""
+    return (f"scale=w='trunc({ctx.width}*{expr}/2)*2':h='trunc({ctx.height}*{expr}/2)*2':eval=frame:flags=bicubic,"
+            f"crop={ctx.width}:{ctx.height},setsar=1")
 
 
 def _zoom_in(p, c) -> Visual:
-    return Visual("xfade", "transition=zoomin")
+    z = float(p.get("strength", 0.5))
+
+    def out_filter(ctx: RenderCtx, length: float, dv: float) -> str:   # pushes in over the clip's last `dv` seconds
+        return _zoom_filter(ctx, f"(1+{z}*clip((t-{length - dv:.5f})/{dv:.5f},0,1))")
+    return Visual("xfade", "transition=fade", out_filter=out_filter)
 
 
 def _zoom_out(p, c) -> Visual:
-    return Visual("xfade", "transition=circleclose")
+    z = float(p.get("strength", 0.5))
+
+    def in_filter(ctx: RenderCtx, length: float, dv: float) -> str:    # starts zoomed in, settles over the first `dv` seconds
+        return _zoom_filter(ctx, f"(1+{z}*clip(1-t/{dv:.5f},0,1))")
+    return Visual("xfade", "transition=fade", in_filter=in_filter)
 
 
 # ---- window post-processing (applied to the frames around the boundary) -------------------------

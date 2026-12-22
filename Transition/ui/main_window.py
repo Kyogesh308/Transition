@@ -1,22 +1,26 @@
 """Main window: sequence list, per-clip trim/volume, per-boundary transition cards, output controls, export."""
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from itertools import count
 
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from core import presets, project_io as pio
+from core.settings import Settings
 from core.timeline import BoundarySpec, ClipSpec, SeqOptions
-from core.transition_engine import Project
+from core.transition_engine import OutputOptions, Project
 from core.video_exporter import ExportCancelled, ExportError, export, render_preview
 from core.video_info import VideoError, VideoInfo, format_duration, missing_tools, probe
 from .boundary_card import BoundaryCard
@@ -104,7 +108,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Transition")
         self.resize(1280, 860); self.setMinimumSize(1100, 720)
+        self.setAcceptDrops(True)
         self.setStyleSheet(STYLE)
+        self.prefs = Settings()
+        self.project_path: str | None = None
         self.clips: list[Clip] = []
         self.settings: dict[tuple[int, int], BoundarySpec] = {}   # keyed by (outgoing uid, incoming uid)
         self.seq = SeqOptions()
@@ -113,9 +120,16 @@ class MainWindow(QMainWindow):
         self.thread: QThread | None = None
         self.worker: JobWorker | None = None
         self._job_kind = ""
+        self._job_start = 0.0
+        self._last_progress_time = 0.0
+        self._last_progress_frac = 0.0
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._update_elapsed_status)
         self._tmpdir: str | None = None
         self.cards: list[BoundaryCard] = []
         self._build_ui()
+        self.prefs.restore_geometry(self)
         self._refresh()
         tools = missing_tools()
         if tools:
@@ -497,10 +511,33 @@ class MainWindow(QMainWindow):
             self.worker.cancel_event.set()
 
     def _on_progress(self, frac: float):
+        if self._job_start == 0.0:
+            self._job_start = time.monotonic()
+            self._last_progress_time = self._job_start
+            self._elapsed_timer.start()
+        if abs(frac - self._last_progress_frac) > 1e-4:
+            self._last_progress_frac = frac
+            self._last_progress_time = time.monotonic()
         self.progress.setValue(int(frac * 1000))
-        self._set_status("work", f"{'Rendering preview' if self._job_kind == 'preview' else 'Processing'}…  {frac * 100:.0f}%")
+        self._update_elapsed_status()
+
+    def _update_elapsed_status(self):
+        if not self.busy:
+            return
+        now = time.monotonic()
+        elapsed = int(now - self._job_start) if self._job_start else 0
+        m, s = divmod(elapsed, 60)
+        prefix = "Rendering preview" if self._job_kind == "preview" else "Processing"
+        msg = f"{prefix}…  {self._last_progress_frac * 100:.0f}%  ·  elapsed {m}:{s:02d}"
+        if self._last_progress_time and (now - self._last_progress_time) >= 15.0:
+            msg += "  ·  still working (complex effects can take a moment)"
+        self._set_status("work", msg)
 
     def _teardown(self):
+        self._elapsed_timer.stop()
+        self._job_start = 0.0
+        self._last_progress_time = 0.0
+        self._last_progress_frac = 0.0
         if self.thread:
             self.thread.quit(); self.thread.wait(5000)
         self.thread = None; self.worker = None
@@ -531,12 +568,24 @@ class MainWindow(QMainWindow):
         self._teardown(); self.progress.setValue(0)
         self._set_status("warn", "Preview cancelled." if kind == "preview" else "Export cancelled.")
 
+    def dragEnterEvent(self, e):
+        if not self.busy and e.mimeData().hasUrls() and any(u.isLocalFile() for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        if self.busy:
+            return
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.add_paths(paths)
+
     def closeEvent(self, e):
         if self.busy:
             if QMessageBox.question(self, "Job in progress", "A render is running. Cancel it and quit?",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 e.ignore(); return
             self.worker.cancel_event.set(); self.thread.quit(); self.thread.wait(8000)
+        self.prefs.save_geometry(self)
         if self._tmpdir:
             shutil.rmtree(self._tmpdir, ignore_errors=True)       # preview files are temporary
         e.accept()

@@ -6,10 +6,17 @@ It contains no UI code and no timing decisions.
 from __future__ import annotations
 
 import copy
+import os
+import tempfile
 from dataclasses import dataclass, field
 
 from . import effects as fx
+from .fonts import default_font, escape_filter_path
+from .looks import look_filter
+from .music import MusicSpec, music_graph
+from .presets import DEFAULT_QUALITY, DEFAULT_RESOLUTION, QUALITIES, RESOLUTIONS, target_size
 from .timeline import AudioMode, BoundarySpec, ClipSpec, Plan, SeqOptions, plan as make_plan, EMPHASIS_LEN
+from .titles import overlay_filter, title_filter
 from .video_info import VideoInfo
 
 AUDIO_RATE = 48000
@@ -18,10 +25,20 @@ PREVIEW_QUALITY = ("ultrafast", "30")
 
 
 @dataclass
+class OutputOptions:
+    quality: str = DEFAULT_QUALITY
+    resolution: str = DEFAULT_RESOLUTION
+    loudnorm: bool = False
+
+
+@dataclass
 class Project:
     clips: list[ClipSpec]
     bounds: list[BoundarySpec]
     seq: SeqOptions = field(default_factory=SeqOptions)
+    music: MusicSpec | None = None
+    subtitles: str | None = None
+    output: OutputOptions = field(default_factory=OutputOptions)
 
     def plan(self) -> Plan:
         p = make_plan(self.clips, self.bounds)
@@ -72,14 +89,22 @@ def build_filter_graph(project: Project, p: Plan, max_height: int | None = None)
     n = len(project.clips)
     parts: list[str] = []
 
+    visuals = [b.effect().build(b.all_params(), ctx) for b in project.bounds]
+
     # ---------------------------------------------------------------- picture: one normalised segment per clip
     for s in p.video:
         info: VideoInfo = project.clips[s.clip].info
+        i = s.clip
+        extra = ""
+        if i > 0 and visuals[i - 1].in_filter:          # e.g. zoom out: the incoming clip settles over its first seconds
+            extra += visuals[i - 1].in_filter(ctx, s.length, p.overlaps[i - 1]) + ","
+        if i < n - 1 and visuals[i].out_filter:         # e.g. zoom in: the outgoing clip pushes in over its last seconds
+            extra += visuals[i].out_filter(ctx, s.length, p.overlaps[i]) + ","
         parts.append(
             f"[{s.clip}:v:0]trim=start={s.src_in:.6f}:end={s.src_out:.6f},setpts=PTS-STARTPTS,"
             f"scale={W}:{H}:force_original_aspect_ratio=decrease:out_range=tv,"
             f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={fps},format=yuv420p,"
-            f"{_to_bt709(info)}setpts=PTS-STARTPTS,trim=duration={s.length:.6f},setpts=PTS-STARTPTS,"
+            f"{_to_bt709(info)}setpts=PTS-STARTPTS,{extra}trim=duration={s.length:.6f},setpts=PTS-STARTPTS,"
             f"settb=AVTB[v{s.clip}]")
 
     # ---------------------------------------------------------------- picture: join the segments
@@ -87,8 +112,7 @@ def build_filter_graph(project: Project, p: Plan, max_height: int | None = None)
     windows = []   # (centre, length, builder) for overlay-style effects, applied after the join
     for i in range(1, n):
         b = project.bounds[i - 1]
-        eff = b.effect()
-        vis = eff.build(b.all_params(), ctx)
+        vis = visuals[i - 1]
         nxt = f"cv{i}"
         if vis.kind == "cut":
             parts.append(f"[{cur}][v{i}]concat=n=2:v=1:a=0[{nxt}raw]")
@@ -166,16 +190,25 @@ def build_filter_graph(project: Project, p: Plan, max_height: int | None = None)
 
 
 def build_command(ffmpeg: str, project: Project, p: Plan, temp_output: str, *, preview: bool = False) -> list[str]:
-    preset, crf = PREVIEW_QUALITY if preview else EXPORT_QUALITY
+    if preview:
+        preset, crf, audio_br = PREVIEW_QUALITY[0], PREVIEW_QUALITY[1], "128k"
+    else:
+        q = QUALITIES.get(project.output.quality, QUALITIES[DEFAULT_QUALITY])
+        preset, crf, audio_br = q.x264_preset, str(q.crf), q.audio_bitrate
     cmd = [ffmpeg, "-hide_banner", "-y", "-nostdin"]
     for c in project.clips:
-        cmd += ["-i", c.info.path]
+        if c.kind != "title":
+            cmd += ["-i", c.info.path]
+    if project.music and project.music.path:
+        if project.music.loop:
+            cmd += ["-stream_loop", "-1"]
+        cmd += ["-i", project.music.path]
     cmd += [
         "-filter_complex", build_filter_graph(project, p, 480 if preview else None),
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-        "-c:a", "aac", "-b:a", "128k" if preview else "192k", "-ar", str(AUDIO_RATE),
+        "-c:a", "aac", "-b:a", audio_br, "-ar", str(AUDIO_RATE),
         "-movflags", "+faststart",
         "-f", "mp4", "-progress", "pipe:1", "-nostats", temp_output,
     ]

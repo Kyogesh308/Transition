@@ -20,6 +20,8 @@ MODE_ROLE = {AudioMode.J_CUT: "Lead", AudioMode.L_CUT: "Tail", AudioMode.BRIDGE:
 class BoundaryCard(QFrame):
     changed = Signal()
     preview_requested = Signal(int)
+    copy_picture_requested = Signal(int)
+    copy_sound_requested = Signal(int)
 
     def __init__(self, index: int, left: str, right: str, spec: BoundarySpec):
         super().__init__()
@@ -36,7 +38,13 @@ class BoundaryCard(QFrame):
         self.preview_btn = QPushButton("▶ Preview"); self.preview_btn.setToolTip(
             "Render a short low-resolution sample of this transition and open it in your video player.")
         self.preview_btn.clicked.connect(lambda: self.preview_requested.emit(self.index))
-        head.addWidget(title, 1); head.addWidget(self.preview_btn)
+        self.copy_pic_btn = QPushButton("Copy picture to all")
+        self.copy_pic_btn.setToolTip("Apply this boundary's picture transition and duration to all other boundaries.")
+        self.copy_pic_btn.clicked.connect(lambda: self.copy_picture_requested.emit(self.index))
+        self.copy_snd_btn = QPushButton("Copy sound to all")
+        self.copy_snd_btn.setToolTip("Apply this boundary's sound mode, lead/tail, and fade to all other boundaries.")
+        self.copy_snd_btn.clicked.connect(lambda: self.copy_sound_requested.emit(self.index))
+        head.addWidget(title, 1); head.addWidget(self.copy_pic_btn); head.addWidget(self.copy_snd_btn); head.addWidget(self.preview_btn)
         root.addLayout(head)
 
         # ---- picture

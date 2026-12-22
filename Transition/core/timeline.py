@@ -72,10 +72,15 @@ AUDIO_MODE_HELP = {
 
 @dataclass
 class ClipSpec:
-    info: object                     # needs .name, .duration, .has_audio (core.video_info.VideoInfo)
+    info: object                     # needs .name, .duration, .has_audio (core.video_info.VideoInfo or TitleInfo)
     trim_in: float = 0.0
     trim_out: float | None = None    # None = end of clip
     volume: float = 1.0              # linear gain (1.0 = unchanged)
+    kind: str = "file"               # "file" | "title"
+    speed: float = 1.0               # 0.25 .. 4.0
+    look: object = None              # core.looks.LookSpec | None
+    overlay: object = None           # core.titles.OverlaySpec | None
+    title: object = None             # core.titles.TitleSpec | None
 
     @property
     def name(self) -> str:
@@ -206,6 +211,22 @@ def _plan(clips: list[ClipSpec], bounds: list[BoundarySpec]) -> Plan:
                          f"{D:.2f}s clip (it must stay inside the clip and be at least {MIN_CLIP}s long).", None, i)
         if c.volume < 0 or c.volume > 4:
             add("error", f"“{c.name}”: volume must be between 0% and 400%.", None, i)
+        if not (0.25 - EPS <= c.speed <= 4.0 + EPS):
+            add("error", f"“{c.name}”: speed must be between 0.25× and 4.0×.", None, i)
+        if c.kind == "title" and D < 1.0 - EPS:
+            add("error", f"“{c.name}”: title duration must be at least 1.0 s.", None, i)
+        if c.overlay is not None:
+            clip_len = (c.tout - c.tin) / max(c.speed, 0.25)
+            if c.overlay.start < -EPS or c.overlay.duration < 0.5 - EPS or c.overlay.start + c.overlay.duration > clip_len + 0.02:
+                add("error", f"“{c.name}”: text overlay ({c.overlay.start:.1f}–{c.overlay.start + c.overlay.duration:.1f}s) "
+                             f"does not fit inside the {clip_len:.1f}s clip.", None, i)
+        if c.look is not None:
+            if not (-0.30 - EPS <= c.look.brightness <= 0.30 + EPS):
+                add("error", f"“{c.name}”: brightness must be between -0.30 and 0.30.", None, i)
+            if not (0.70 - EPS <= c.look.contrast <= 1.50 + EPS):
+                add("error", f"“{c.name}”: contrast must be between 0.70 and 1.50.", None, i)
+            if not (0.0 - EPS <= c.look.saturation <= 2.0 + EPS):
+                add("error", f"“{c.name}”: saturation must be between 0.0 and 2.0.", None, i)
     if plan.errors:
         return plan
 

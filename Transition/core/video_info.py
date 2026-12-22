@@ -136,3 +136,37 @@ def format_duration(seconds: float) -> str:
     h, rem = divmod(s, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def probe_audio(path: str) -> float:
+    """Return audio duration in seconds, or raise VideoError if unreadable or has no audio stream."""
+    if not os.path.isfile(path):
+        raise VideoError(f"Audio file not found: {path}")
+    ffprobe = find_tool("ffprobe")
+    if not ffprobe:
+        raise VideoError("FFprobe is not installed or not on your PATH.")
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path],
+            capture_output=True, text=True, timeout=10, creationflags=popen_flags(),
+        )
+    except Exception as e:
+        raise VideoError(f"Could not inspect audio file: {e}")
+    if r.returncode != 0:
+        raise VideoError("The audio file could not be read.")
+    try:
+        data = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise VideoError("The audio file metadata could not be parsed.")
+    streams = data.get("streams", [])
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if audio is None:
+        raise VideoError("The file contains no audio stream.")
+    for src in (audio.get("duration"), data.get("format", {}).get("duration")):
+        try:
+            d = float(src)
+            if d > 0:
+                return d
+        except (TypeError, ValueError):
+            continue
+    raise VideoError("The audio file has no measurable duration.")
