@@ -29,6 +29,8 @@ class OutputOptions:
     quality: str = DEFAULT_QUALITY
     resolution: str = DEFAULT_RESOLUTION
     loudnorm: bool = False
+    target_fps: str | None = None
+    fps_method: str = "standard"
 
 
 @dataclass
