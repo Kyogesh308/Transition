@@ -16,8 +16,8 @@ LOOKS: dict[str, tuple[str, str]] = {
     "none": ("None", ""),
     "bw": ("Black & white", "hue=s=0"),
     "sepia": ("Sepia", "hue=s=0,lutyuv=u=120:v=146"),
-    "warm": ("Warm", "colortemperature=temperature=4500"),
-    "cool": ("Cool", "colortemperature=temperature=9000"),
+    "warm": ("Warm", ""),
+    "cool": ("Cool", ""),
     "vivid": ("Vivid", "eq=saturation=1.4:contrast=1.08"),
     "faded": ("Faded", "eq=saturation=0.7:contrast=0.9:brightness=0.04"),
 }

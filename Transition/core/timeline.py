@@ -81,6 +81,7 @@ class ClipSpec:
     look: object = None              # core.looks.LookSpec | None
     overlay: object = None           # core.titles.OverlaySpec | None
     title: object = None             # core.titles.TitleSpec | None
+    grade: object = None             # core.grade.Grade | None
 
     @property
     def name(self) -> str:
